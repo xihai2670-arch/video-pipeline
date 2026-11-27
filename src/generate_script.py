@@ -84,7 +84,8 @@ class ScriptGenerator:
     def generate_script(self, topic: str) -> Dict[str, Any]:
         """生成单个脚本"""
         system_prompt = self.templates["script_generation"]["system_prompt"]
-        user_prompt = self.templates["script_generation"]["user_prompt"].format(topic=topic)
+        # 使用 replace 避免 .format() 解析模板中的 JSON 大括号
+        user_prompt = self.templates["script_generation"]["user_prompt"].replace("{{topic}}", topic)
 
         logger.info(f"生成脚本: {topic[:30]}...")
 
