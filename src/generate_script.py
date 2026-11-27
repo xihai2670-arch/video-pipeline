@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 try:
     from google import genai
     GENAI_NEW = True
+    genai_old = None
 except ImportError:
     GENAI_NEW = False
     try:
