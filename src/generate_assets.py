@@ -262,19 +262,20 @@ class VideoGenerator:
 
 
 class TTSGenerator:
-    """Edge TTS 本地语音合成 - 多音色回退（仅含 GitHub Actions 确认可用的音色）"""
+    """TTS 语音合成 - Edge TTS 优先，gTTS 兜底"""
 
     def __init__(self):
         self.voices_config = self._load_voices()
-        # 按优先级排序的备选音色（仅包含 GitHub Actions 环境确认可用的音色）
-        # 实测可用：Xiaoxiao, Xiaoyi, Xiaohan
-        # 不可用：Yunxi, Yunyang, Yunhao
-        self.fallback_voices = [
-            "zh-CN-Xiaoxiao",    # 慈祥女声 - 实测可用
-            "zh-CN-Xiaoyi",      # 知性女声 - 实测可用
-            "zh-CN-Xiaohan",     # 深情女声 - 实测可用
-            # zh-CN-Yunxi, zh-CN-Yunyang, zh-CN-Yunhao 在 GitHub Actions 环境中不可用，已移除
+        # Edge TTS 备选音色（根据调试输出动态调整）
+        self.edge_fallback_voices = [
+            "zh-CN-Xiaoxiao",
+            "zh-CN-Xiaoyi",
+            "zh-CN-Xiaohan",
+            "zh-CN-XiaoxiaoNeural",
+            "zh-CN-XiaoyiNeural",
+            "zh-CN-XiaohanNeural",
         ]
+        self.edge_tts_available = True
 
     def _load_voices(self) -> Dict:
         import yaml
@@ -294,7 +295,7 @@ class TTSGenerator:
         
         # 首选不可用，尝试备选
         logger.warning(f"首选音色 {preferred_name} 不可用，尝试备选...")
-        for fallback_name in self.fallback_voices:
+        for fallback_name in self.edge_fallback_voices:
             for category in ["warm_male", "warm_female", "dialect"]:
                 for v in self.voices_config["voices"][category]:
                     if v["name"] == fallback_name:
@@ -308,7 +309,7 @@ class TTSGenerator:
         """尝试多个音色合成，直到成功"""
         # 确保音色列表非空
         primary_name = voice_config.get("name", "zh-CN-Xiaoxiao")
-        voice_names = [primary_name] + [v for v in self.fallback_voices if v != primary_name]
+        voice_names = [primary_name] + [v for v in self.edge_fallback_voices if v != primary_name]
         
         # 确保至少有一个音色可尝试
         if not voice_names:
@@ -316,9 +317,10 @@ class TTSGenerator:
         
         last_error = RuntimeError("未知错误：未尝试任何音色")
         
+        # 1. 先尝试 Edge TTS
         for voice_name in voice_names:
             try:
-                logger.info(f"尝试 TTS 音色: {voice_name}")
+                logger.info(f"尝试 Edge TTS 音色: {voice_name}")
                 communicate = edge_tts.Communicate(
                     text=text,
                     voice=voice_name,
@@ -327,14 +329,27 @@ class TTSGenerator:
                     pitch=voice_config.get("pitch", "+0Hz")
                 )
                 await communicate.save(str(output_path))
-                logger.info(f"TTS 音色 {voice_name} 合成成功")
+                logger.info(f"Edge TTS 音色 {voice_name} 合成成功")
                 return
             except Exception as e:
                 last_error = e
-                logger.warning(f"TTS 音色 {voice_name} 失败: {e}")
+                logger.warning(f"Edge TTS 音色 {voice_name} 失败: {e}")
                 continue
         
-        raise RuntimeError(f"所有 TTS 音色均失败: {last_error}")
+        # 2. Edge TTS 全部失败，尝试 gTTS 兜底
+        logger.warning("Edge TTS 全部失败，尝试 gTTS 兜底...")
+        try:
+            from gtts import gTTS
+            # gTTS 不支持 rate/volume/pitch，使用默认值
+            tts = gTTS(text=text, lang='zh-cn', slow=False)
+            tts.save(str(output_path))
+            logger.info("gTTS 合成成功（兜底）")
+            return
+        except Exception as e:
+            last_error = e
+            logger.error(f"gTTS 兜底也失败: {e}")
+        
+        raise RuntimeError(f"所有 TTS 方案均失败: {last_error}")
 
     def synthesize_sync(self, text: str, voice_config: Dict, output_path: Path) -> None:
         asyncio.run(self._synthesize_with_fallback(text, voice_config, output_path))

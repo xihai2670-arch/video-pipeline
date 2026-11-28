@@ -37,7 +37,20 @@ jobs:
 
       - name: Debug edge-tts voices
         run: |
-          python -c "import edge_tts; import asyncio; print(asyncio.run(edge_tts.list_voices()))" 2>&1 | head -100
+          python -c "
+import edge_tts
+import asyncio
+import json
+voices = asyncio.run(edge_tts.list_voices())
+print('Total voices:', len(voices))
+chinese_voices = [v for v in voices if v.get('Locale', '').startswith('zh')]
+print('Chinese voices:', len(chinese_voices))
+for v in chinese_voices:
+    print(f\"  {v['ShortName']} - {v['Gender']} - {v.get('Locale')}\")
+print('All voices (first 50):')
+for v in voices[:50]:
+    print(f\"  {v['ShortName']} - {v['Gender']} - {v.get('Locale')}\")
+" 2>&1
 
       - name: Debug secrets
         run: |
