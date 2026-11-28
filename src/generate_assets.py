@@ -74,12 +74,11 @@ class SiliconFlowImageGenerator:
         )
         # 尝试多个模型（按优先级，避免单个模型被禁用）
         self.models = [
-            "stabilityai/stable-diffusion-xl-base-1.0",  # SDXL 基础版，通常可用
+            "Kwai-Kolors/Kolors",                          # 可图，中文友好，实测可用
+            "stabilityai/stable-diffusion-xl-base-1.0",  # SDXL 基础版
             "stabilityai/sdxl-turbo",                     # SDXL Turbo，快
-            "Kwai-Kolors/Kolors",                          # 可图，中文友好
             "black-forest-labs/FLUX.1-dev",               # FLUX.1-dev 备选
         ]
-        self.current_model_idx = 0
 
     @retry_with_backoff(max_attempts=3, base_delay=3.0)
     def generate(self, prompt: str, width: int = 1024, height: int = 1820) -> bytes:
@@ -95,9 +94,27 @@ class SiliconFlowImageGenerator:
                     response_format="b64_json",
                     n=1
                 )
-                image_b64 = response.data[0].b64_json
-                logger.info(f"SiliconFlow 模型 {model} 生成成功")
-                return base64.b64decode(image_b64)
+                # 兼容不同响应格式
+                image_b64 = None
+                if response.data and len(response.data) > 0:
+                    data = response.data[0]
+                    # 尝试不同的字段名
+                    if hasattr(data, 'b64_json') and data.b64_json:
+                        image_b64 = data.b64_json
+                    elif hasattr(data, 'url') and data.url:
+                        # 如果是 URL，下载图片
+                        import requests
+                        resp = requests.get(data.url, timeout=30)
+                        resp.raise_for_status()
+                        return resp.content
+                
+                if image_b64:
+                    logger.info(f"SiliconFlow 模型 {model} 生成成功")
+                    return base64.b64decode(image_b64)
+                else:
+                    logger.warning(f"SiliconFlow 模型 {model} 响应无图片数据: {response}")
+                    continue
+                    
             except Exception as e:
                 last_error = e
                 logger.warning(f"SiliconFlow 模型 {model} 失败: {e}")
@@ -120,26 +137,57 @@ class CloudflareImageGenerator:
             "Authorization": f"Bearer {api_token}",
             "Content-Type": "application/json"
         }
-        self.model = "@cf/black-forest-labs/flux-1-schnell"
+        # 尝试多个模型
+        self.models = [
+            "@cf/black-forest-labs/flux-1-schnell",
+            "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+        ]
+        self.current_model_idx = 0
 
     @retry_with_backoff(max_attempts=3, base_delay=3.0)
     def generate(self, prompt: str, width: int = 1024, height: int = 1820) -> bytes:
         """生成图片，返回二进制数据"""
-        url = f"{self.base_url}/{self.model}"
-        payload = {
-            "prompt": prompt,
-            "width": width,
-            "height": height,
-            "num_inference_steps": 4,
-            "guidance_scale": 3.5
-        }
-        response = requests.post(url, headers=self.headers, json=payload, timeout=60)
-        response.raise_for_status()
-        result = response.json()
-        if not result.get("success"):
-            raise RuntimeError(f"Cloudflare AI 返回错误: {result}")
-        image_b64 = result["result"]["image"]
-        return base64.b64decode(image_b64)
+        last_error = None
+        for model in self.models:
+            try:
+                logger.info(f"尝试 Cloudflare 模型: {model}")
+                url = f"{self.base_url}/{model}"
+                # 确保宽高是 Cloudflare 支持的值
+                # Cloudflare 通常支持 512x512, 768x768, 1024x1024 等正方形
+                # 但 FLUX 支持矩形，尝试调整
+                cf_width = min(max(width, 512), 1024)
+                cf_height = min(max(height, 512), 1024)
+                
+                payload = {
+                    "prompt": prompt,
+                    "width": cf_width,
+                    "height": cf_height,
+                    "num_inference_steps": 4,
+                    "guidance_scale": 3.5
+                }
+                response = requests.post(url, headers=self.headers, json=payload, timeout=60)
+                
+                # 记录响应用于调试
+                logger.debug(f"Cloudflare 响应状态: {response.status_code}")
+                
+                if response.status_code == 400:
+                    logger.warning(f"Cloudflare 400 Bad Request: {response.text}")
+                    # 尝试简化参数
+                    simple_payload = {"prompt": prompt}
+                    response = requests.post(url, headers=self.headers, json=simple_payload, timeout=60)
+                
+                response.raise_for_status()
+                result = response.json()
+                if not result.get("success"):
+                    raise RuntimeError(f"Cloudflare AI 返回错误: {result}")
+                image_b64 = result["result"]["image"]
+                logger.info(f"Cloudflare 模型 {model} 生成成功")
+                return base64.b64decode(image_b64)
+            except Exception as e:
+                last_error = e
+                logger.warning(f"Cloudflare 模型 {model} 失败: {e}")
+                continue
+        raise last_error or RuntimeError("所有 Cloudflare 模型均失败")
 
 
 class ImageGenerator:
