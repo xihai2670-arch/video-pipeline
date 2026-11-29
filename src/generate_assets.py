@@ -266,14 +266,16 @@ class TTSGenerator:
 
     def __init__(self):
         self.voices_config = self._load_voices()
-        # Edge TTS 备选音色（根据调试输出动态调整）
+        # Edge TTS 备选音色（根据调试输出动态调整 - 仅 Neural 后缀可用）
         self.edge_fallback_voices = [
-            "zh-CN-Xiaoxiao",
-            "zh-CN-Xiaoyi",
-            "zh-CN-Xiaohan",
             "zh-CN-XiaoxiaoNeural",
             "zh-CN-XiaoyiNeural",
-            "zh-CN-XiaohanNeural",
+            "zh-CN-YunxiNeural",
+            "zh-CN-YunjianNeural",
+            "zh-CN-YunxiaNeural",
+            "zh-CN-YunyangNeural",
+            "zh-CN-liaoning-XiaobeiNeural",
+            "zh-CN-shaanxi-XiaoniNeural",
         ]
         self.edge_tts_available = True
 
