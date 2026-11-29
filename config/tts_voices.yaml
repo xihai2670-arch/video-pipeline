@@ -1,5 +1,5 @@
 # Edge TTS 音色映射（中老年叙事风）
-# 使用：edge-tts 库本地合成，无需联网 API
+# 使用：edge-tts 调用在线语音服务；运行环境需要网络连接
 # 语音列表来源：edge-tts --list-voices (仅 Neural 后缀变体可用)
 
 voices:

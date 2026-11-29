@@ -65,8 +65,7 @@ class DailyVideoPipeline:
             missing.append("GEMINI_API_KEY (或 SILICONFLOW_API_KEY)")
         if not has_siliconflow and not (self.cf_account_id and self.cf_api_token):
             missing.append("CF_ACCOUNT_ID + CF_API_TOKEN (或 SILICONFLOW_API_KEY)")
-        if not self.hf_token:
-            missing.append("HF_TOKEN")
+        # HF_TOKEN 为可选；未配置时使用本地 FFmpeg 图片动画兜底。
         if missing:
             raise RuntimeError(f"缺少环境变量: {', '.join(missing)}")
 
@@ -113,12 +112,15 @@ class DailyVideoPipeline:
 
             script_path = run_dir / "script.json"
             save_json(script, script_path)
+            script_passed = bool(script.get("compliance", {}).get("passed", False))
             summary["steps"]["script"] = {
-                "status": "success",
+                "status": "success" if script_passed else "compliance_failed",
                 "topic": topic,
                 "title": script.get("title"),
-                "compliance_passed": script.get("compliance", {}).get("passed", False)
+                "compliance_passed": script_passed
             }
+            if not script_passed:
+                raise RuntimeError("脚本未通过自动合规检查，已阻止后续素材生成")
 
             # 步骤 2: 生成素材
             logger.info("步骤 2/5: 生成素材 (图片/视频/音频/封面)...")
@@ -162,7 +164,9 @@ class DailyVideoPipeline:
 
             # 汇总
             end_time = datetime.now()
-            summary["status"] = "success" if final_compliance["passed"] else "compliance_warning"
+            summary["status"] = "success" if final_compliance["passed"] else (
+                "review_required" if final_compliance.get("review_required") else "compliance_warning"
+            )
             summary["end_time"] = end_time.isoformat()
             summary["duration_seconds"] = (end_time - start_time).total_seconds()
 
@@ -188,14 +192,23 @@ class DailyVideoPipeline:
         # 文案合规（复用脚本生成时的结果）
         script_compliance = script.get("compliance", {})
 
-        # 视频/图片合规（占位，待接入内容安全 API）
-        video_compliance = {"passed": True, "issues": [], "note": "视频合规检查待接入内容安全 API"}
-        cover_compliance = {"passed": True, "issues": [], "note": "封面合规检查待接入内容安全 API"}
+        # 尚未接入真实视频/图片内容安全服务，不能把占位检查伪装成通过。
+        video_compliance = {
+            "passed": None, "status": "review_required", "issues": [],
+            "note": "尚未接入视频内容安全 API，需要人工审核"
+        }
+        cover_compliance = {
+            "passed": None, "status": "review_required", "issues": [],
+            "note": "尚未接入图片内容安全 API，需要人工审核"
+        }
 
-        all_passed = script_compliance.get("passed", False) and video_compliance["passed"] and cover_compliance["passed"]
+        script_passed = bool(script_compliance.get("passed", False))
+        all_passed = script_passed and video_compliance["passed"] is True and cover_compliance["passed"] is True
 
         return {
             "passed": all_passed,
+            "status": "passed" if all_passed else ("review_required" if script_passed else "failed"),
+            "review_required": script_passed and not all_passed,
             "script": script_compliance,
             "video": video_compliance,
             "cover": cover_compliance
@@ -233,7 +246,7 @@ def main():
         pipeline = DailyVideoPipeline()
         result = pipeline.run()
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        sys.exit(0 if result["status"] in ("success", "compliance_warning") else 1)
+        sys.exit(0 if result["status"] in ("success", "review_required") else 1)
     except Exception as e:
         logger.exception("主流程异常")
         print(json.dumps({"status": "failed", "error": str(e)}, ensure_ascii=False, indent=2))

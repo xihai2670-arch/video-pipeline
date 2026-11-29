@@ -27,8 +27,11 @@ class ComplianceChecker:
         """编译正则模式（词边界匹配）"""
         patterns = []
         for word in self.sensitive_words:
-            # 中文词边界处理：前后为非字母数字下划线或字符串首尾
-            pattern = r'(?<![\w\u4e00-\u9fff])' + re.escape(word) + r'(?![\w\u4e00-\u9fff])'
+            # 中文敏感词允许出现在复合词内部；英文/数字词保留边界，避免误匹配子串。
+            if re.search(r"[\u4e00-\u9fff]", word):
+                pattern = re.escape(word)
+            else:
+                pattern = r"(?<![\w])" + re.escape(word) + r"(?![\w])"
             try:
                 patterns.append(re.compile(pattern, re.IGNORECASE))
             except re.error:
@@ -95,11 +98,11 @@ class ComplianceChecker:
             all_issues.extend(self.check_text(full_narration, "narration"))
             # 字数检查
             char_count = len(full_narration)
-            if char_count < 400 or char_count > 600:
+            if char_count < 100 or char_count > 150:
                 all_issues.append({
                     "type": "platform_rule",
                     "severity": "medium",
-                    "detail": f"旁白字数 {char_count} 不在建议范围 450-550",
+                    "detail": f"旁白字数 {char_count} 不在建议范围 110-130（允许 100-150）",
                     "location": "narration"
                 })
 
@@ -136,7 +139,9 @@ class ComplianceChecker:
 
         # 汇总
         high_issues = [i for i in all_issues if i["severity"] == "high"]
-        passed = len(high_issues) == 0
+        medium_issues = [i for i in all_issues if i["severity"] == "medium"]
+        # 中等级平台规则（例如旁白超长）也应触发重试，不能只因无高危词就放行。
+        passed = len(high_issues) == 0 and len(medium_issues) == 0
 
         return {
             "passed": passed,
@@ -191,9 +196,10 @@ def check_image_compliance(image_path: Path) -> Dict[str, Any]:
     # TODO: 对接阿里云/腾讯云/百度内容安全 API
     # 当前返回通过，实际部署时需实现
     return {
-        "passed": True,
+        "passed": None,
+        "status": "review_required",
         "issues": [],
-        "note": "图片合规检查待接入内容安全 API"
+        "note": "图片合规检查尚未实现，需要人工审核"
     }
 
 
@@ -201,9 +207,10 @@ def check_video_compliance(video_path: Path) -> Dict[str, Any]:
     """视频合规检查（占位：抽帧+内容安全 API）"""
     # TODO: ffmpeg 抽帧 + 内容安全 API 逐帧检测
     return {
-        "passed": True,
+        "passed": None,
+        "status": "review_required",
         "issues": [],
-        "note": "视频合规检查待接入内容安全 API"
+        "note": "视频合规检查尚未实现，需要人工审核"
     }
 
 

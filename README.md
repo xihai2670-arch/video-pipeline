@@ -2,17 +2,19 @@
 
 每日自动生成 30 秒竖屏短视频（9:16 MP4）+ 3:4 带标题封面图，面向视频号中老年受众（50-75 岁），内容以温情故事为主。
 
+旁白目标长度约 110-130 个汉字，以适配 30 秒时长；每段音频会检查时长，超过 6 秒将阻断合成，避免静默截断。生成后仍需试听。图片/视频自动内容审核尚未接入，成品状态为 `review_required`，发布前必须人工审核。
+
 ## 🎯 核心特性
 
 | 功能 | 实现方式 | 容错机制 |
 |------|----------|----------|
-| **文案生成** | SiliconFlow Qwen2.5-72B | - |
+| **文案生成** | SiliconFlow Qwen2.5-72B | 请求失败时 Gemini 备用（需配置 Gemini Key） |
 | **分镜配图** | SiliconFlow (Kolors/SDXL/FLUX) + Cloudflare 备选 | 多模型回退 + 响应格式兼容 + 403/400 自动跳过 |
-| **图生视频** | HF LTX-Video → 本地 ffmpeg 合成兜底 | HF 失败自动本地合成 |
-| **旁白配音** | Edge TTS 本地离线合成 | - |
-| **视频合成** | ffmpeg 拼接 + 字幕烧录 + BGM 混音 | - |
+| **图生视频** | HF LTX-Video → 本地 ffmpeg 合成兜底 | HF_TOKEN 可选；未配置或失败时使用本地合成 |
+| **旁白配音** | Edge TTS 在线服务 | 多音色回退 → gTTS 在线服务兜底 |
+| **视频合成** | ffmpeg 拼接 + 字幕烧录 + 音轨混合 | 当前 BGM 为静音占位，需替换有授权音乐 |
 | **封面生成** | 配图 + 文字叠加 → 3:4 (1080×1440) | - |
-| **合规风控** | 敏感词库 + 版权启发式 + 平台规则检查 | 不通过拦截 |
+| **合规风控** | 敏感词库 + 版权启发式 + 平台规则检查 | 图片/视频未接内容安全 API，需人工复核 |
 | **调度部署** | GitHub Actions 每日 06:00 定时运行 | 产物上传 Artifact |
 
 ## 🏗️ 架构概览
@@ -24,9 +26,9 @@ GitHub Actions (每日 06:00 CST)
 ┌─────────────────────────────────────────┐
 │  Python 流水线 (main.py)                 │
 ├─────────────────────────────────────────┤
-│  1. generate_script.py  → script.json   │  SiliconFlow Qwen2.5-72B
+│  1. generate_script.py  → script.json   │  SiliconFlow → Gemini
 │  2. generate_assets.py  → 图/视频/音频  │  SiliconFlow/Kolors → Cloudflare → 本地 ffmpeg
-│  3. compose_video.py    → final_video.mp4│  ffmpeg 拼接+字幕+BGM
+│  3. compose_video.py    → final_video.mp4│  ffmpeg 拼接+字幕+音轨
 │  4. compliance.py       → 合规报告      │  敏感词/版权/平台规则
 └─────────────────────────────────────────┘
         │
@@ -48,7 +50,16 @@ GitHub Actions (每日 06:00 CST)
 | `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/) | 备选文本生成 |
 | `CF_ACCOUNT_ID` | Cloudflare Dashboard 右侧 | 备选文生图 |
 | `CF_API_TOKEN` | Cloudflare API Tokens → Workers AI Read | 备选文生图 |
-| `HF_TOKEN` | [Hugging Face](https://huggingface.co/settings/tokens) | 图生视频 |
+| `HF_TOKEN` | [Hugging Face](https://huggingface.co/settings/tokens) | 可选图生视频；缺省走 FFmpeg 兜底 |
+
+## 本地静态检查
+
+```bash
+python tests/validate_static.py
+python -m compileall -q src tests
+```
+
+静态检查不调用外部 API；完整验收还需配置服务密钥后手动运行 GitHub Actions。
 
 ## 🚀 快速部署
 
@@ -61,7 +72,7 @@ cd <your-repo>
 
 ### 2. 配置 GitHub Secrets
 仓库 → Settings → Secrets and variables → Actions → New repository secret
-添加上述 5 个 Secret。
+配置文案与图片服务所需 Secret；`HF_TOKEN` 为可选项。至少需要一个文案服务（SiliconFlow 或 Gemini）和一个图片服务（SiliconFlow 或 Cloudflare）。
 
 ### 3. 启用 Actions
 仓库 → Actions → 启用 "Daily Video Pipeline" 工作流。
@@ -72,7 +83,7 @@ Actions 页面 → "Daily Video Pipeline" → Run workflow → Run workflow。
 ### 5. 查看产物
 运行完成后，Artifacts 会有 `video-output-<run_id>.zip`，解压得到：
 ```
-output/20241128_001/
+output/YYYYMMDD_001/
 ├── final_video.mp4      # 最终视频 (9:16, 30s, MP4)
 ├── cover_with_title.jpg # 封面图 (3:4, 1080×1440)
 ├── script.json          # 完整脚本

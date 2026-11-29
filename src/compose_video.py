@@ -59,11 +59,11 @@ class VideoComposer:
         self._run_ffmpeg([
             "ffmpeg", "-y",
             "-i", str(concat_out),
-            "-i", str(bgm_path),
+            "-stream_loop", "-1", "-i", str(bgm_path),
             "-filter_complex", "[1:a]volume=0.15[bgm];[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]",
             "-map", "0:v", "-map", "[aout]",
             "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
-            "-shortest", str(bgm_out)
+            "-t", "30", str(bgm_out)
         ])
 
         # 4. 最终编码规范化（确保平台兼容）
@@ -88,15 +88,73 @@ class VideoComposer:
             except:
                 pass
 
-        logger.info(f"最终视频已生成: {final_path}")
+        self._validate_final_video(final_path)
+        logger.info(f"最终视频已生成并通过 ffprobe 技术校验: {final_path}")
         return final_path
 
+    def _validate_final_video(self, video_path: Path) -> None:
+        """验证最终视频的容器、时长、分辨率、帧率和音轨。"""
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-show_entries",
+                "format=duration:stream=codec_type,width,height,r_frame_rate,pix_fmt",
+                "-of", "json", str(video_path)
+            ],
+            capture_output=True, text=True, timeout=30
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffprobe 校验失败: {result.stderr[-1000:]}")
+        info = json.loads(result.stdout)
+        streams = info.get("streams", [])
+        video_streams = [x for x in streams if x.get("codec_type") == "video"]
+        audio_streams = [x for x in streams if x.get("codec_type") == "audio"]
+        duration = float(info.get("format", {}).get("duration", 0))
+        if not video_streams:
+            raise RuntimeError("最终视频缺少视频流")
+        video = video_streams[0]
+        if (video.get("width"), video.get("height")) != (self.width, self.height):
+            raise RuntimeError(f"视频分辨率错误: {video.get('width')}x{video.get('height')}")
+        if not audio_streams:
+            raise RuntimeError("最终视频缺少音轨")
+        if not 29.0 <= duration <= 31.0:
+            raise RuntimeError(f"最终视频时长不符合 30 秒目标: {duration:.2f}s")
+        if video.get("r_frame_rate") not in ("30/1", "30000/1001"):
+            raise RuntimeError(f"最终视频帧率异常: {video.get('r_frame_rate')}")
+        if video.get("pix_fmt") != "yuv420p":
+            raise RuntimeError(f"最终视频像素格式异常: {video.get('pix_fmt')}")
+
+    def _probe_duration(self, media_path: Path) -> float:
+        """使用 ffprobe 读取媒体时长；缺失或无法解析时明确失败。"""
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(media_path)],
+            capture_output=True, text=True, timeout=30
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"无法读取媒体时长 {media_path}: {result.stderr[-500:]}")
+        try:
+            duration = float(result.stdout.strip())
+        except (TypeError, ValueError):
+            raise RuntimeError(f"媒体时长无效: {media_path} ({result.stdout!r})")
+        if duration <= 0:
+            raise RuntimeError(f"媒体时长必须大于 0: {media_path}")
+        return duration
+
     def _process_scene(self, video_in: Path, audio_in: Path, subtitle: str, output: Path, scene_idx: int) -> None:
-        """处理单个场景：视频适配 + 音频替换 + 字幕烧录"""
-        # 构建滤镜链
+        """处理单个场景：拒绝明显超长旁白，轻微加速并补齐至 5 秒。"""
+        audio_duration = self._probe_duration(audio_in)
+        if audio_duration > 6.0:
+            raise RuntimeError(
+                f"第 {scene_idx} 场景旁白时长 {audio_duration:.2f}s，超过 6 秒上限；"
+                "请缩短该场景文案后重新生成，禁止静默截断。"
+            )
+        # 5-6 秒范围内仅做轻微加速；短音频补静音到 5 秒，保持六段总长 30 秒。
+        atempo = max(1.0, audio_duration / 5.0)
+
         filter_parts = [
-            # 视频：缩放填满 9:16，保持比例居中
-            f"[0:v]scale={self.width}:{self.height}:force_original_aspect_ratio=increase,crop={self.width}:{self.height},setsar=1,fps={self.fps}[v]"
+            f"[0:v]scale={self.width}:{self.height}:force_original_aspect_ratio=increase,"
+            f"crop={self.width}:{self.height},setsar=1,tpad=stop_mode=clone:stop_duration=5,"
+            f"fps={self.fps}[v]"
         ]
 
         # 字幕烧录（如果有）
@@ -104,7 +162,7 @@ class VideoComposer:
             # 转义字幕文本
             sub_escaped = subtitle.replace("'", "\\'").replace(":", "\\:")
             filter_parts.append(
-                f"[v]drawtext=text='{sub_escaped}':fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:"
+                f"[v]drawtext=text='{sub_escaped}':fontfile=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc:"
                 f"fontsize=48:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=10:"
                 f"x=(w-text_w)/2:y=h-th-100[vout]"
             )
@@ -123,8 +181,9 @@ class VideoComposer:
             "-map", "1:a",
             "-c:v", "libx264", "-preset", "fast", "-crf", "23",
             "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k",
-            "-shortest",  # 以最短流为准（旁白长度）
+            "-af", f"atempo={atempo:.5f},apad=whole_dur=5",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "44100",
+            "-t", "5",
             str(output)
         ]
         self._run_ffmpeg(cmd)
@@ -150,7 +209,7 @@ class VideoComposer:
         if title:
             title_escaped = title.replace("'", "\\'").replace(":", "\\:")
             filter_parts.append(
-                f"[v]drawtext=text='{title_escaped}':fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:"
+                f"[v]drawtext=text='{title_escaped}':fontfile=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc:"
                 f"fontsize=72:fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=20:"
                 f"x=(w-text_w)/2:y=(h-text_h)/2-80[vout]"
             )
@@ -161,7 +220,7 @@ class VideoComposer:
         if subtitle:
             sub_escaped = subtitle.replace("'", "\\'").replace(":", "\\:")
             filter_parts.append(
-                f"{video_label}drawtext=text='{sub_escaped}':fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:"
+                f"{video_label}drawtext=text='{sub_escaped}':fontfile=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc:"
                 f"fontsize=40:fontcolor=white@0.9:box=1:boxcolor=black@0.4:boxborderw=10:"
                 f"x=(w-text_w)/2:y=(h-text_h)/2+60[vout2]"
             )

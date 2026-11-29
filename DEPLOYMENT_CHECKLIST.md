@@ -46,7 +46,7 @@ HF LTX-Video (免费配额)
 
 | Secret 名称 | 值 |
 |-------------|-----|
-| `CF_API_TOKEN` | `cfut_N1tambs1e9MucLtGIZx6kBg5AwTPLtHbFdEy2uVR280832cc` |
+| `CF_API_TOKEN` | `[已删除的凭据：请撤销并重新生成]` |
 
 ### 步骤 2：网页上传代码（必须）
 1. 打开：https://github.com/xihai2670-arch/video-pipeline
@@ -132,3 +132,16 @@ Debug secrets: SILICONFLOW_API_KEY length: 52
 5. ✅ 最终产出 `final_video.mp4` + `cover_with_title.jpg`
 
 **完成上述步骤，你的每日自动化视频流水线就正式上线了！** 🎬
+
+## 源码审计新增检查项
+
+- [ ] 已撤销曾出现在文档中的旧 Cloudflare Token，并更新 `CF_API_TOKEN`。
+- [ ] GitHub Actions YAML 通过解析，工作流可手动触发。
+- [ ] Artifact 路径为 `output/`，能下载到 `YYYYMMDD_NNN` 目录。
+- [ ] 文案服务至少配置 SiliconFlow 或 Gemini 其中一个。
+- [ ] 图片服务至少配置 SiliconFlow 或 Cloudflare 其中一个。
+- [ ] `HF_TOKEN` 可选；无 HF 时确认 FFmpeg 本地兜底可用。
+- [ ] 旁白总长约 110-130 个汉字，并试听确认没有截断。
+- [ ] 最终 MP4 通过 ffprobe：1080×1920、30 fps、约 30 秒、包含音轨。
+- [ ] 视频与封面已人工审核；自动审核 API 尚未接入。
+- [ ] 已知当前 BGM 为静音占位，替换授权音乐或确认无 BGM 发布。

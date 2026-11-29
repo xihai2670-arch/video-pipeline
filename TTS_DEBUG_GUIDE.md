@@ -13,7 +13,7 @@
 ### 1. 更新 Secret
 https://github.com/xihai2670-arch/video-pipeline/settings/secrets/actions
 ```
-CF_API_TOKEN = cfut_N1tambs1e9MucLtGIZx6kBg5AwTPLtHbFdEy2uVR280832cc
+CF_API_TOKEN = [已删除的凭据：请撤销并重新生成]
 ```
 
 ### 2. 网页上传最新代码

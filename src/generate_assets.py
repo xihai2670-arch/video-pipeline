@@ -226,18 +226,15 @@ class ImageGenerator:
 class VideoGenerator:
     """视频生成：HF Inference API 优先，失败则本地 ffmpeg 合成图片序列动画"""
 
-    def __init__(self, hf_token: str):
-        self.client = InferenceClient(token=hf_token, timeout=300)
-        # 只保留免费可用的模型
-        self.models = [
-            "Lightricks/LTX-Video",
-        ]
+    def __init__(self, hf_token: str = None):
+        self.client = InferenceClient(token=hf_token, timeout=300) if hf_token else None
+        self.models = ["Lightricks/LTX-Video"]
 
     @retry_with_backoff(max_attempts=2, base_delay=10.0)
     def generate_i2v(self, image_bytes: bytes, prompt: str, model_idx: int = 0) -> bytes:
-        if model_idx >= len(self.models):
-            logger.warning("HF 视频模型均不可用，将使用本地 ffmpeg 合成图片序列动画")
-            return None  # 返回 None 触发本地合成兜底
+        if not self.client or model_idx >= len(self.models):
+            logger.warning("未配置 HF_TOKEN 或无可用 HF 模型，使用本地 FFmpeg 视频兜底")
+            return None
 
         model = self.models[model_idx]
         logger.info(f"尝试 HF 视频模型: {model}")
@@ -256,13 +253,12 @@ class VideoGenerator:
             )
             return video_bytes
         except Exception as e:
-            logger.warning(f"HF 视频模型 {model} 失败: {e}")
-            # 直接返回 None，触发本地合成
-            return None
+            logger.warning(f"HF 视频模型 {model} 请求失败，将按重试策略处理: {e}")
+            raise
 
 
 class TTSGenerator:
-    """TTS 语音合成 - Edge TTS 优先，gTTS 兜底"""
+    """TTS 语音合成 - Edge TTS 在线服务优先，gTTS 在线服务兜底"""
 
     def __init__(self):
         self.voices_config = self._load_voices()
@@ -278,6 +274,8 @@ class TTSGenerator:
             "zh-CN-shaanxi-XiaoniNeural",
         ]
         self.edge_tts_available = True
+        self.edge_disabled = False
+        self.working_voice = None
 
     def _load_voices(self) -> Dict:
         import yaml
@@ -310,19 +308,20 @@ class TTSGenerator:
     async def _synthesize_with_fallback(self, text: str, voice_config: Dict, output_path: Path) -> None:
         """尝试多个音色合成，直到成功"""
         # 确保音色列表非空
-        primary_name = voice_config.get("name", "zh-CN-Xiaoxiao")
-        voice_names = [primary_name] + [v for v in self.edge_fallback_voices if v != primary_name]
+        primary_name = self.working_voice or voice_config.get("name", "zh-CN-Xiaoxiao")
+        voice_names = [] if self.edge_disabled else (
+            [primary_name] + [v for v in self.edge_fallback_voices if v != primary_name]
+        )
         
-        # 确保至少有一个音色可尝试
-        if not voice_names:
-            voice_names = ["zh-CN-Xiaoxiao", "zh-CN-Xiaoyi", "zh-CN-Xiaohan"]
-        
-        last_error = RuntimeError("未知错误：未尝试任何音色")
+        # Edge TTS 一旦确认不可用，后续分镜直接走 gTTS，不重复尝试失效音色。
+        last_error = RuntimeError("Edge TTS 已禁用或未找到可用音色")
         
         # 1. 先尝试 Edge TTS
         for voice_name in voice_names:
             try:
                 logger.info(f"尝试 Edge TTS 音色: {voice_name}")
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.unlink(missing_ok=True)
                 communicate = edge_tts.Communicate(
                     text=text,
                     voice=voice_name,
@@ -331,6 +330,9 @@ class TTSGenerator:
                     pitch=voice_config.get("pitch", "+0Hz")
                 )
                 await communicate.save(str(output_path))
+                if not output_path.exists() or output_path.stat().st_size < 128:
+                    raise RuntimeError("Edge TTS 输出文件缺失或过小")
+                self.working_voice = voice_name
                 logger.info(f"Edge TTS 音色 {voice_name} 合成成功")
                 return
             except Exception as e:
@@ -338,13 +340,19 @@ class TTSGenerator:
                 logger.warning(f"Edge TTS 音色 {voice_name} 失败: {e}")
                 continue
         
-        # 2. Edge TTS 全部失败，尝试 gTTS 兜底
-        logger.warning("Edge TTS 全部失败，尝试 gTTS 兜底...")
+        # 2. Edge TTS 全部失败后记住服务状态，后续分镜直接使用 gTTS。
+        if voice_names:
+            self.edge_disabled = True
+        logger.warning("Edge TTS 不可用，尝试 gTTS 兜底...")
         try:
             from gtts import gTTS
             # gTTS 不支持 rate/volume/pitch，使用默认值
+            output_path.unlink(missing_ok=True)
             tts = gTTS(text=text, lang='zh-cn', slow=False)
             tts.save(str(output_path))
+            if not output_path.exists() or output_path.stat().st_size < 128:
+                raise RuntimeError("gTTS 输出文件缺失或过小")
+            self.working_voice = "gTTS"
             logger.info("gTTS 合成成功（兜底）")
             return
         except Exception as e:
@@ -424,8 +432,12 @@ class AssetGenerator:
             vid_path = assets.video_path(i + 1)
             if not vid_path.exists():
                 img_bytes = Path(image_paths[i]).read_bytes()
-                vid_bytes = self.video_gen.generate_i2v(img_bytes, scene["video_prompt"])
-                
+                try:
+                    vid_bytes = self.video_gen.generate_i2v(img_bytes, scene["video_prompt"])
+                except Exception as exc:
+                    logger.warning("HF 视频生成重试耗尽，转本地 FFmpeg：%s", exc)
+                    vid_bytes = None
+
                 if vid_bytes is None:
                     # 本地 ffmpeg 合成：从单张图片生成 5 秒视频（缩放+淡入淡出）
                     logger.info(f"场景 {i+1} 使用本地 ffmpeg 合成视频...")
@@ -468,7 +480,7 @@ class AssetGenerator:
             "audios": audio_paths,
             "cover": str(cover_path),
             "bgm": str(bgm_path),
-            "voice_used": voice["name"],
+            "voice_used": self.tts_gen.working_voice or ("gTTS" if self.tts_gen.edge_disabled else voice["name"]),
             "final_video": str(assets.final_video_path())
         }
 

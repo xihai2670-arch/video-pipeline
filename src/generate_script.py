@@ -39,27 +39,31 @@ class ScriptGenerator:
         self.gemini_key = api_key
         self.siliconflow_key = siliconflow_key or os.getenv("SILICONFLOW_API_KEY")
         
-        # 优先判断是否用 SiliconFlow
+        # 主备服务分别初始化；主服务运行时失败时才真正切换到 Gemini。
         self.use_siliconflow = SILICONFLOW_AVAILABLE and bool(self.siliconflow_key)
+        self.gemini_available = bool(api_key) and (GENAI_NEW or genai_old is not None)
+
         if self.use_siliconflow:
             self.sf_client = OpenAI(
                 api_key=self.siliconflow_key,
-                base_url="https://api.siliconflow.cn/v1"
+                base_url="https://api.siliconflow.cn/v1",
+                timeout=60.0,
+                max_retries=0,
             )
             self.sf_model = "Qwen/Qwen2.5-72B-Instruct"
-            logger.info("使用 SiliconFlow (Qwen2.5-72B) 生成脚本")
-        else:
-            logger.info("SiliconFlow 不可用，回退 Gemini")
+            logger.info("已初始化 SiliconFlow (Qwen2.5-72B)")
+        if self.gemini_available:
             if GENAI_NEW:
                 self.gemini_client = genai.Client(api_key=api_key)
                 self.model_names = [
-                    'gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-1.0-pro'
+                    "gemini-1.5-flash", "gemini-1.5-pro", "gemini-1.0-pro"
                 ]
             else:
-                if genai_old is None:
-                    raise RuntimeError("请安装 google-genai 或 openai (用于 SiliconFlow)")
                 genai_old.configure(api_key=api_key)
-                self.gemini_model = genai_old.GenerativeModel('gemini-1.5-flash')
+                self.gemini_model = genai_old.GenerativeModel("gemini-1.5-flash")
+            logger.info("已初始化 Gemini 备用服务")
+        if not self.use_siliconflow and not self.gemini_available:
+            raise RuntimeError("至少配置 SILICONFLOW_API_KEY 或 GEMINI_API_KEY，且安装对应 SDK")
         
         self.templates = load_yaml(CONFIG_DIR / "prompt_templates.yaml")
         self.topics = self._load_topics()
@@ -120,9 +124,15 @@ class ScriptGenerator:
         logger.info(f"生成脚本: {topic[:30]}...")
 
         if self.use_siliconflow:
-            return self._generate_with_siliconflow(system_prompt, user_prompt, topic)
-        else:
+            try:
+                return self._generate_with_siliconflow(system_prompt, user_prompt, topic)
+            except Exception as exc:
+                if not self.gemini_available:
+                    raise
+                logger.warning("SiliconFlow 文案生成失败，切换 Gemini：%s", exc)
+        if self.gemini_available:
             return self._generate_with_gemini(system_prompt, user_prompt, topic)
+        raise RuntimeError("没有可用的文案生成服务")
 
     def _generate_with_siliconflow(self, system_prompt: str, user_prompt: str, topic: str) -> Dict[str, Any]:
         """SiliconFlow 极速生成，原生 JSON 模式"""
@@ -206,7 +216,11 @@ class ScriptGenerator:
                 script["compliance"] = compliance_result
                 return script
             else:
-                logger.warning(f"合规不通过 (尝试 {attempt+1}/{max_retries}): {compliance_result['high_count']} 高危")
+                logger.warning(
+                    f"合规不通过 (尝试 {attempt+1}/{max_retries}): "
+                    f"{compliance_result['high_count']} 高危 / "
+                    f"{compliance_result['medium_count']} 中危"
+                )
                 for issue in compliance_result["issues"]:
                     if issue["severity"] == "high":
                         logger.warning(f"  - {issue['detail']} @ {issue['location']}")
