@@ -38,17 +38,67 @@ class ComplianceChecker:
                 logger.warning(f"敏感词正则编译失败: {word}")
         return patterns
 
+    def _is_contextual_false_positive(self, word: str, text: str, start: int, end: int) -> bool:
+        """过滤明确的正常语境，避免把普通叙事词误判为违规内容。
+
+        这里只豁免可识别的中性用法；医疗疗效承诺、导流营销和绝对化宣传仍会拦截。
+        """
+        normalized = word.strip().lower()
+        before = text[max(0, start - 18):start]
+        after = text[end:min(len(text), end + 24)]
+        around = before + text[start:end] + after
+
+        # 平台/应用名称本身不是违规内容；只有与导流、联系方式或营销指令结合时才拦截。
+        platform_names = {
+            "抖音", "快手", "小红书", "b站", "哔哩哔哩", "知乎", "微博", "头条",
+            "今日头条", "西瓜视频", "视频号", "朋友圈", "公众号", "淘宝", "天猫",
+            "京东", "拼多多", "github", "gitlab", "gitee"
+        }
+        if normalized in platform_names:
+            diversion_terms = (
+                "加我", "加微信", "加v", "私信我", "联系我", "扫码", "点链接", "进群",
+                "加群", "领取", "购买", "下单", "开户链接", "开户链接", "账号", "主页见", "评论区留"
+            )
+            return not any(term in around for term in diversion_terms)
+
+        # “第一”用于时间/顺序/叙事编号时是中性表达，不等于“行业第一”等绝对化宣传。
+        if normalized == "第一":
+            ordinal_suffixes = (
+                "次", "天", "场", "眼", "步", "位", "个", "件", "封", "句", "段", "章",
+                "集", "回", "年", "周", "个月", "晚", "早", "口", "遍", "批", "轮"
+            )
+            if after.startswith(ordinal_suffixes) or before.endswith(("第", "排在第")):
+                return True
+
+        # “治愈”用于情绪/文学表达时可通过；与疾病、症状、疗效承诺相连时仍拦截。
+        if normalized == "治愈":
+            medical_terms = (
+                "癌症", "肿瘤", "糖尿病", "高血压", "冠心病", "脑梗", "中风", "抑郁症",
+                "焦虑症", "失眠症", "疾病", "病症", "病痛", "感染", "炎症", "患者", "疗程",
+                "药物", "药到", "不用吃药", "彻底", "保证", "百分之百", "永不复发"
+            )
+            if not any(term in around for term in medical_terms):
+                emotional_patterns = ("治愈了自己", "治愈人心", "很治愈", "治愈系", "温暖治愈", "被治愈")
+                if any(pattern in around for pattern in emotional_patterns):
+                    return True
+
+        return False
+
     def check_text(self, text: str, context: str = "") -> List[Dict[str, Any]]:
-        """检查单段文本，返回问题列表"""
+        """检查单段文本，返回问题列表；对明确中性语境做有限豁免。"""
         issues = []
         for pattern in self.compiled_patterns:
             for match in pattern.finditer(text):
+                word = match.group()
+                if self._is_contextual_false_positive(word, text, match.start(), match.end()):
+                    logger.debug("上下文豁免敏感词误报: %s @ %s", word, context)
+                    continue
                 issues.append({
                     "type": "sensitive_word",
                     "severity": "high",
-                    "detail": f"检测到敏感词: {match.group()}",
+                    "detail": f"检测到敏感词: {word}",
                     "location": f"{context}[{match.start()}:{match.end()}]",
-                    "matched_word": match.group()
+                    "matched_word": word
                 })
         return issues
 

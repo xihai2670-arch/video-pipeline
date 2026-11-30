@@ -222,8 +222,16 @@ class ScriptGenerator:
                     f"{compliance_result['medium_count']} 中危"
                 )
                 for issue in compliance_result["issues"]:
-                    if issue["severity"] == "high":
-                        logger.warning(f"  - {issue['detail']} @ {issue['location']}")
+                    if issue["severity"] in ("high", "medium"):
+                        logger.warning(
+                            "  - [%s] %s @ %s",
+                            issue["severity"], issue["detail"], issue["location"]
+                        )
+                    else:
+                        logger.debug(
+                            "  - [%s] %s @ %s",
+                            issue["severity"], issue["detail"], issue["location"]
+                        )
                 if attempt < max_retries - 1:
                     topic = self.pick_topic([topic])
         script["compliance"] = compliance_result
