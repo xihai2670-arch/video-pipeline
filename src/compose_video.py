@@ -141,15 +141,28 @@ class VideoComposer:
         return duration
 
     def _process_scene(self, video_in: Path, audio_in: Path, subtitle: str, output: Path, scene_idx: int) -> None:
-        """处理单个场景：拒绝明显超长旁白，轻微加速并补齐至 5 秒。"""
+        """处理单个场景：适度加速较长旁白，补齐较短旁白至 5 秒。"""
         audio_duration = self._probe_duration(audio_in)
-        if audio_duration > 6.0:
+        # 允许 TTS 因语速/停顿产生小幅超时；最多加速到 1.4x。
+        # 超过 7 秒说明文案明显过长，仍然失败，避免严重加速损害听感。
+        max_audio_duration = 7.0
+        max_atempo = 1.4
+        if audio_duration > max_audio_duration:
             raise RuntimeError(
-                f"第 {scene_idx} 场景旁白时长 {audio_duration:.2f}s，超过 6 秒上限；"
-                "请缩短该场景文案后重新生成，禁止静默截断。"
+                f"第 {scene_idx} 场景旁白时长 {audio_duration:.2f}s，超过 {max_audio_duration:.1f}s 上限；"
+                "请缩短该场景文案后重新生成，避免过度加速。"
             )
-        # 5-6 秒范围内仅做轻微加速；短音频补静音到 5 秒，保持六段总长 30 秒。
         atempo = max(1.0, audio_duration / 5.0)
+        if atempo > max_atempo:
+            raise RuntimeError(
+                f"第 {scene_idx} 场景需要 {atempo:.2f}x 加速，超过安全上限 {max_atempo:.2f}x；"
+                "请缩短该场景文案后重新生成。"
+            )
+        if atempo > 1.05:
+            logger.warning(
+                "场景 %s 旁白 %.2fs，将以 %.2fx 速度压缩至 5 秒",
+                scene_idx, audio_duration, atempo
+            )
 
         filter_parts = [
             f"[0:v]scale={self.width}:{self.height}:force_original_aspect_ratio=increase,"

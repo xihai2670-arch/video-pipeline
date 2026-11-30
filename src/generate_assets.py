@@ -421,8 +421,10 @@ class AssetGenerator:
                 img_bytes = self.image_gen.generate(scene["image_prompt"])
                 img_path.write_bytes(img_bytes)
                 check_result = check_image_compliance(img_path)
-                if not check_result["passed"]:
-                    logger.warning(f"场景 {i+1} 配图合规不通过: {check_result['issues']}")
+                if check_result.get("passed") is False:
+                    logger.error("场景 %s 配图合规检查失败: %s", i + 1, check_result.get("issues", []))
+                elif check_result.get("passed") is None:
+                    logger.warning("场景 %s 配图尚未接入自动审核，需人工审核", i + 1)
             image_paths.append(str(img_path))
 
         # 2. 生成视频片段（HF 失败则本地合成）
@@ -447,8 +449,10 @@ class AssetGenerator:
                     vid_path.write_bytes(vid_bytes)
                 
                 check_result = check_video_compliance(vid_path)
-                if not check_result["passed"]:
-                    logger.warning(f"场景 {i+1} 视频合规不通过: {check_result['issues']}")
+                if check_result.get("passed") is False:
+                    logger.error("场景 %s 视频合规检查失败: %s", i + 1, check_result.get("issues", []))
+                elif check_result.get("passed") is None:
+                    logger.warning("场景 %s 视频尚未接入自动审核，需人工审核", i + 1)
             video_paths.append(str(vid_path))
 
         # 3. 生成旁白音频
