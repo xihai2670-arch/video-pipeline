@@ -23,10 +23,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
@@ -66,12 +66,14 @@ jobs:
           done
 
       - name: Restore used-topic history
-        uses: actions/cache@v5
+        uses: actions/cache@v4
         with:
-          path: used_topics.json
-          key: used-topics-${{ github.run_id }}
+          path: |
+            used_topics.json
+            video_budget_ledger.json
+          key: daily-state-${{ github.run_id }}
           restore-keys: |
-            used-topics-
+            daily-state-
 
       - name: Run daily pipeline
         env:
@@ -80,12 +82,19 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           SILICONFLOW_API_KEY: ${{ secrets.SILICONFLOW_API_KEY }}
+          VIDEO_MODEL: ${{ vars.VIDEO_MODEL || 'Lightricks/LTX-Video' }}
+          VIDEO_MAX_ATTEMPTS: ${{ vars.VIDEO_MAX_ATTEMPTS || '2' }}
+          VIDEO_RETRY_DELAY_SECONDS: ${{ vars.VIDEO_RETRY_DELAY_SECONDS || '8' }}
+          VIDEO_MAX_SECONDS_PER_RUN: ${{ vars.VIDEO_MAX_SECONDS_PER_RUN || '40' }}
+          VIDEO_MAX_BUDGET_USD: ${{ vars.VIDEO_MAX_BUDGET_USD || '2.00' }}
+          VIDEO_MAX_DAILY_BUDGET_USD: ${{ vars.VIDEO_MAX_DAILY_BUDGET_USD || '3.00' }}
+          VIDEO_COST_PER_SECOND_USD: ${{ vars.VIDEO_COST_PER_SECOND_USD || '0' }}
         run: |
           python -m src.main
 
       - name: Upload daily artifacts
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v4
         with:
           name: video-output-${{ github.run_id }}
           path: output/
