@@ -1,3 +1,5 @@
+> **v4 策略覆盖说明**：本文早期记录中关于“HF 失败后使用 FFmpeg 图片动画”的说明已废止。v4 必须使用真实 AI 图生视频；失败即终止。部署时还必须设置 `VIDEO_COST_PER_SECOND_USD`、`VIDEO_MAX_BUDGET_USD`、`VIDEO_MAX_DAILY_BUDGET_USD`，每日账本由 Actions Cache 跨运行保存。
+
 # 部署清单 - 视频号中老年短视频自动化流水线
 
 ## 📋 当前状态总结
@@ -24,7 +26,7 @@ SiliconFlow (Kolors → SDXL → SDXL-Turbo → FLUX.1-dev)
 Cloudflare (FLUX-Schnell → SDXL, 400重试+正方形尺寸+简化参数)
 ```
 
-### 3. 视频生成 - 双重兜底
+### 3. 视频生成 - 真实图生视频（v4，失败关闭）
 ```
 HF LTX-Video (免费配额)
     ↓ 失败/不可用 (StopIteration 等)
@@ -34,7 +36,7 @@ HF LTX-Video (免费配额)
 ### 4. 完整容错机制
 - **响应格式兼容**：SiliconFlow b64_json / url 双支持
 - **Cloudflare 400 处理**：强制正方形尺寸(64对齐) + 简化参数重试
-- **视频生成兜底**：HF 失败自动本地 ffmpeg 合成（缩放动画+淡入淡出）
+- **视频生成**：HF `image_to_video` 真实图生视频；失败即终止，禁止静态动画降级
 - **任意错误自动回退**：任何错误自动尝试下一个模型/服务
 
 ---
@@ -140,8 +142,14 @@ Debug secrets: SILICONFLOW_API_KEY length: 52
 - [ ] Artifact 路径为 `output/`，能下载到 `YYYYMMDD_NNN` 目录。
 - [ ] 文案服务至少配置 SiliconFlow 或 Gemini 其中一个。
 - [ ] 图片服务至少配置 SiliconFlow 或 Cloudflare 其中一个。
-- [ ] `HF_TOKEN` 可选；无 HF 时确认 FFmpeg 本地兜底可用。
+- [ ] 必须配置 `HF_TOKEN`；真实 AI 图生视频不可用时任务失败，不会静态降级。
+- [ ] 配置 `VIDEO_MAX_ATTEMPTS`、`VIDEO_MAX_SECONDS_PER_RUN`、`VIDEO_MAX_BUDGET_USD`。
+- [ ] 按实际模型/账户价格设置 `VIDEO_COST_PER_SECOND_USD`，否则美元费用仅显示未知。
 - [ ] 旁白总长约 110-130 个汉字，并试听确认没有截断。
 - [ ] 最终 MP4 通过 ffprobe：1080×1920、30 fps、约 30 秒、包含音轨。
 - [ ] 视频与封面已人工审核；自动审核 API 尚未接入。
 - [ ] 已知当前 BGM 为静音占位，替换授权音乐或确认无 BGM 发布。
+
+## 固定人物设定（B 方案）
+
+全片采用固定中国老夫妻：丈夫 `CN-HUSBAND-001`（约 72 岁）与妻子 `CN-WIFE-001`（约 68 岁），角色外貌、发型和服装定义在 `config/character_bible.yaml`。分镜允许按剧情单人或双人出镜，但角色 ID 与各自外观不得变化；首帧与封面默认双人同框。

@@ -4,13 +4,13 @@ import json
 import logging
 import asyncio
 import base64
-import hashlib
 import subprocess
-import tempfile
+import time
+import yaml
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass
-from utils import ROOT_DIR, CONFIG_DIR, retry_with_backoff, compute_hash
+from utils import ROOT_DIR, CONFIG_DIR
 from compliance import check_image_compliance, check_video_compliance
 
 logger = logging.getLogger(__name__)
@@ -224,37 +224,82 @@ class ImageGenerator:
 
 
 class VideoGenerator:
-    """视频生成：HF Inference API 优先，失败则本地 ffmpeg 合成图片序列动画"""
-
+    """严格图生视频：只接受真实视频模型输出，禁止静态图片/FFmpeg 动画降级。"""
     def __init__(self, hf_token: str = None):
         self.client = InferenceClient(token=hf_token, timeout=300) if hf_token else None
-        self.models = ["Lightricks/LTX-Video"]
+        self.model = os.getenv("VIDEO_MODEL", "Lightricks/LTX-Video")
+        self.max_attempts = max(1, int(os.getenv("VIDEO_MAX_ATTEMPTS", "2")))
+        self.retry_delay = max(0, float(os.getenv("VIDEO_RETRY_DELAY_SECONDS", "8")))
+        self.max_video_seconds = max(5, int(os.getenv("VIDEO_MAX_SECONDS_PER_RUN", "40")))
+        self.cost_per_second = max(0.0, float(os.getenv("VIDEO_COST_PER_SECOND_USD", "0")))
+        self.max_budget = max(0.0, float(os.getenv("VIDEO_MAX_BUDGET_USD", "2.00")))
+        self.max_daily_budget = max(0.0, float(os.getenv("VIDEO_MAX_DAILY_BUDGET_USD", "3.00")))
+        self.budget_ledger_path = ROOT_DIR / "video_budget_ledger.json"
+        self.generated_seconds = 0
+        self.estimated_cost = 0.0
+        if not self.client:
+            raise RuntimeError("缺少 HF_TOKEN：真实 AI 图生视频为必需项，已阻止静态降级。")
+        if self.cost_per_second <= 0:
+            raise RuntimeError("必须设置 VIDEO_COST_PER_SECOND_USD 为当前模型/账户的有效单价；未配置费用上限前禁止自动调用视频 API。")
+        if self.max_budget <= 0:
+            raise RuntimeError("VIDEO_MAX_BUDGET_USD 必须大于 0；未设置单次运行费用上限前禁止调用视频 API。")
+        if self.max_daily_budget <= 0:
+            raise RuntimeError("VIDEO_MAX_DAILY_BUDGET_USD 必须大于 0；未设置每日费用上限前禁止调用视频 API。")
 
-    @retry_with_backoff(max_attempts=2, base_delay=10.0)
-    def generate_i2v(self, image_bytes: bytes, prompt: str, model_idx: int = 0) -> bytes:
-        if not self.client or model_idx >= len(self.models):
-            logger.warning("未配置 HF_TOKEN 或无可用 HF 模型，使用本地 FFmpeg 视频兜底")
-            return None
-
-        model = self.models[model_idx]
-        logger.info(f"尝试 HF 视频模型: {model}")
-
+    def _read_daily_ledger(self):
+        from datetime import date
+        today = date.today().isoformat()
         try:
-            video_bytes = self.client.image_to_video(
-                image=image_bytes,
-                prompt=prompt,
-                model=model,
-                num_frames=25,
-                fps=5,
-                width=512,
-                height=512,
-                num_inference_steps=25,
-                guidance_scale=6.0
+            ledger = json.loads(self.budget_ledger_path.read_text(encoding="utf-8"))
+            if ledger.get("date") != today:
+                return {"date": today, "spent_usd": 0.0, "attempts": 0}
+            return ledger
+        except (OSError, ValueError, TypeError):
+            return {"date": today, "spent_usd": 0.0, "attempts": 0}
+
+    def _reserve_budget(self, seconds: int):
+        # 每次 API 尝试（包括可能计费的失败重试）都先占用单次和每日预算。
+        next_seconds = self.generated_seconds + seconds
+        next_cost = next_seconds * self.cost_per_second
+        if next_seconds > self.max_video_seconds:
+            raise RuntimeError(f"视频 API 调用时长预算超限：{next_seconds}s > {self.max_video_seconds}s")
+        if next_cost > self.max_budget:
+            raise RuntimeError(f"预计视频费用 ${next_cost:.4f} 超过单次运行预算 ${self.max_budget:.2f}")
+        ledger = self._read_daily_ledger()
+        next_daily_spend = float(ledger.get("spent_usd", 0.0)) + seconds * self.cost_per_second
+        if next_daily_spend > self.max_daily_budget:
+            raise RuntimeError(
+                f"预计今日视频费用 ${next_daily_spend:.4f} 超过每日预算 ${self.max_daily_budget:.2f}"
             )
-            return video_bytes
-        except Exception as e:
-            logger.warning(f"HF 视频模型 {model} 请求失败，将按重试策略处理: {e}")
-            raise
+        ledger["spent_usd"] = round(next_daily_spend, 6)
+        ledger["attempts"] = int(ledger.get("attempts", 0)) + 1
+        self.budget_ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.budget_ledger_path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(self.budget_ledger_path)
+        self.generated_seconds = next_seconds
+        self.estimated_cost = next_cost
+        self.daily_spend_usd = next_daily_spend
+
+    def generate_i2v(self, image_bytes: bytes, prompt: str, duration_seconds: int = 5) -> bytes:
+        if not self.client:
+            raise RuntimeError("真实图生视频客户端未初始化")
+        last_error = None
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                self._reserve_budget(duration_seconds)
+                logger.info("真实 AI 图生视频：%s，%ss，尝试 %s/%s", self.model, duration_seconds, attempt, self.max_attempts)
+                result = self.client.image_to_video(image=image_bytes, prompt=prompt, model=self.model,
+                    num_frames=25, fps=5, width=512, height=512, num_inference_steps=25, guidance_scale=6.0)
+                if not isinstance(result, (bytes, bytearray)) or len(result) < 1024:
+                    raise RuntimeError("视频模型未返回有效视频字节")
+                return bytes(result)
+            except Exception as exc:
+                last_error = exc
+                logger.warning("图生视频失败 (%s/%s): %s", attempt, self.max_attempts, exc)
+                if attempt < self.max_attempts:
+                    time.sleep(self.retry_delay * attempt)
+        raise RuntimeError(f"真实 AI 图生视频失败；禁止静态降级。最后错误：{last_error}")
 
 
 class TTSGenerator:
@@ -376,81 +421,64 @@ class AssetGenerator:
         )
         self.video_gen = VideoGenerator(hf_token)
         self.tts_gen = TTSGenerator()
-
-    def _local_video_from_image(self, image_bytes: bytes, output_path: Path, duration: int = 5):
-        """从单张图片生成视频：缩放+淡入淡出+缩放动画"""
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp_img:
-            tmp_img.write(image_bytes)
-            tmp_img_path = tmp_img.name
-        
-        try:
-            # 使用 ffmpeg 生成视频：缩放填充 + 缓慢缩放动画 + 淡入淡出
-            cmd = [
-                "ffmpeg", "-y",
-                "-loop", "1", "-i", tmp_img_path,
-                "-vf", (
-                    f"scale=1080:1920:force_original_aspect_ratio=increase,"
-                    f"crop=1080:1920,"
-                    f"zoompan=z='min(zoom+0.0015,1.15)':d={duration*30}:s=1080x1920,"
-                    f"fade=t=in:st=0:d=1,fade=t=out:st={duration-1}:d=1,"
-                    f"setsar=1"
-                ),
-                "-t", str(duration),
-                "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-                "-pix_fmt", "yuv420p",
-                "-r", "30",
-                str(output_path)
-            ]
-            subprocess.run(cmd, check=True, capture_output=True)
-        finally:
-            try:
-                os.unlink(tmp_img_path)
-            except:
-                pass
+        with open(CONFIG_DIR / "character_bible.yaml", "r", encoding="utf-8") as f:
+            self.character_bible = yaml.safe_load(f)["main_characters"]
 
     def generate_all(self, script: Dict[str, Any], run_dir: Path) -> Dict[str, Any]:
         assets = AssetPaths(run_dir, script)
         scenes = script["scenes"]
 
-        # 1. 生成配图
-        logger.info("生成分镜配图...")
-        image_paths = []
-        for i, scene in enumerate(scenes):
-            img_path = assets.image_path(i + 1)
-            if not img_path.exists():
-                img_bytes = self.image_gen.generate(scene["image_prompt"])
-                img_path.write_bytes(img_bytes)
-                check_result = check_image_compliance(img_path)
-                if check_result.get("passed") is False:
-                    logger.error("场景 %s 配图合规检查失败: %s", i + 1, check_result.get("issues", []))
-                elif check_result.get("passed") is None:
-                    logger.warning("场景 %s 配图尚未接入自动审核，需人工审核", i + 1)
-            image_paths.append(str(img_path))
+        # 1. 只生成首帧角色参考图；后续分镜以上一段 AI 视频末帧接续，减少重复图片费用
+        logger.info("生成固定主角首帧参考图...")
+        first_scene = scenes[0]
+        first_img_path = assets.image_path(1)
+        if not first_img_path.exists():
+            character = self.character_bible
+            husband, wife = character["husband"], character["wife"]
+            locked_prompt = first_scene["image_prompt"] + (
+                f". Establish the same elderly Chinese married couple {character['couple_id']} together in frame. "
+                f"HUSBAND {husband['id']}: {husband['description']}. {husband['identity_lock']}. "
+                f"WIFE {wife['id']}: {wife['description']}. {wife['identity_lock']}. "
+                f"Couple lock: {character['identity_lock']}. Style: {character['visual_style']}. "
+                f"Negative: {character['negative_prompt']}."
+            )
+            first_img_path.write_bytes(self.image_gen.generate(locked_prompt))
+            check_result = check_image_compliance(first_img_path)
+            if check_result.get("passed") is False:
+                raise RuntimeError(f"首帧角色参考图合规检查失败：{check_result.get('issues', [])}")
+        image_paths = [str(first_img_path)]
 
-        # 2. 生成视频片段（HF 失败则本地合成）
-        logger.info("生成视频片段...")
+        # 2. 真实 AI 图生视频；失败即终止，禁止静态动画冒充
+        logger.info("生成真实 AI 图生视频片段（失败即终止，不做静态降级）...")
         video_paths = []
+        continuity_frame = None
         for i, scene in enumerate(scenes):
             vid_path = assets.video_path(i + 1)
-            if not vid_path.exists():
-                img_bytes = Path(image_paths[i]).read_bytes()
-                try:
-                    vid_bytes = self.video_gen.generate_i2v(img_bytes, scene["video_prompt"])
-                except Exception as exc:
-                    logger.warning("HF 视频生成重试耗尽，转本地 FFmpeg：%s", exc)
-                    vid_bytes = None
-
-                if vid_bytes is None:
-                    # 本地 ffmpeg 合成：从单张图片生成 5 秒视频（缩放+淡入淡出）
-                    logger.info(f"场景 {i+1} 使用本地 ffmpeg 合成视频...")
-                    self._local_video_from_image(img_bytes, vid_path, duration=5)
-                    vid_bytes = vid_path.read_bytes()
-                else:
-                    vid_path.write_bytes(vid_bytes)
-                
+            if vid_path.exists() and self._is_valid_video(vid_path):
+                logger.info("复用已验证视频片段：%s", vid_path)
+                continuity_frame = self._extract_last_frame(vid_path)
+            else:
+                source_bytes = continuity_frame or Path(image_paths[0]).read_bytes()
+                character = self.character_bible
+                husband, wife = character["husband"], character["wife"]
+                locked_prompt = scene["video_prompt"] + (
+                    f". Fixed married Chinese couple {character['couple_id']}. "
+                    f"HUSBAND {husband['id']}: {husband['description']}; lock: {husband['identity_lock']}. "
+                    f"WIFE {wife['id']}: {wife['description']}; lock: {wife['identity_lock']}. "
+                    f"Couple lock: {character['identity_lock']}. "
+                    "Preserve each person's distinct facial identity, age, hairstyle, clothing and body proportions. "
+                    "Continue motion naturally from the supplied preceding frame; no face morphing, identity swap, "
+                    "cloning, wardrobe changes or extra elderly lead characters."
+                )
+                video_bytes = self.video_gen.generate_i2v(source_bytes, locked_prompt, duration_seconds=5)
+                vid_path.write_bytes(video_bytes)
+                if not self._is_valid_video(vid_path):
+                    vid_path.unlink(missing_ok=True)
+                    raise RuntimeError(f"场景 {i+1} 模型输出不是有效视频，拒绝静态降级")
+                continuity_frame = self._extract_last_frame(vid_path)
                 check_result = check_video_compliance(vid_path)
                 if check_result.get("passed") is False:
-                    logger.error("场景 %s 视频合规检查失败: %s", i + 1, check_result.get("issues", []))
+                    raise RuntimeError(f"场景 {i+1} 视频合规检查失败：{check_result.get('issues', [])}")
                 elif check_result.get("passed") is None:
                     logger.warning("场景 %s 视频尚未接入自动审核，需人工审核", i + 1)
             video_paths.append(str(vid_path))
@@ -485,8 +513,39 @@ class AssetGenerator:
             "cover": str(cover_path),
             "bgm": str(bgm_path),
             "voice_used": self.tts_gen.working_voice or ("gTTS" if self.tts_gen.edge_disabled else voice["name"]),
+            "video_generation": {"provider": "Hugging Face Inference", "model": self.video_gen.model,
+                "api_attempt_seconds_including_retries": self.video_gen.generated_seconds,
+                "estimated_cost_usd": round(self.video_gen.estimated_cost, 4),
+                "cost_rate_configured": True,
+                "max_attempt_seconds": self.video_gen.max_video_seconds,
+                "run_budget_usd": self.video_gen.max_budget,
+                "daily_budget_usd": self.video_gen.max_daily_budget,
+                "daily_spend_usd": round(getattr(self.video_gen, "daily_spend_usd", 0.0), 4)},
             "final_video": str(assets.final_video_path())
         }
+
+    def _is_valid_video(self, path: Path) -> bool:
+        if not path.exists() or path.stat().st_size < 1024:
+            return False
+        try:
+            result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
+                capture_output=True, text=True, timeout=30)
+            return result.returncode == 0 and "video" in result.stdout
+        except Exception:
+            return False
+
+    def _extract_last_frame(self, video_path: Path) -> bytes:
+        frame_path = video_path.with_suffix(".continuity.jpg")
+        try:
+            subprocess.run(["ffmpeg", "-y", "-sseof", "-0.2", "-i", str(video_path),
+                "-frames:v", "1", "-q:v", "2", str(frame_path)], check=True,
+                capture_output=True, timeout=30)
+            if not frame_path.exists() or frame_path.stat().st_size < 512:
+                raise RuntimeError("无法提取上一分镜末帧")
+            return frame_path.read_bytes()
+        finally:
+            frame_path.unlink(missing_ok=True)
 
     def _infer_category(self, script: Dict[str, Any]) -> str:
         text = script.get("title", "") + " " + " ".join(script.get("tags", []))
@@ -497,7 +556,14 @@ class AssetGenerator:
         return "时代记忆"
 
     def _build_cover_prompt(self, script: Dict[str, Any]) -> str:
-        return f"{script['cover_title']}, {script['cover_subtitle']}, {script['title']}, warm nostalgic cinematic lighting, 3:4 aspect ratio, space for text overlay"
+        character = self.character_bible
+        husband, wife = character["husband"], character["wife"]
+        return (f"{script['cover_title']}, {script['cover_subtitle']}, {script['title']}, "
+            f"the same fixed elderly Chinese married couple {character['couple_id']} together: "
+            f"husband {husband['description']}; wife {wife['description']}. "
+            f"Preserve both distinct identities: {character['identity_lock']}. "
+            f"Style: {character['visual_style']}. Warm nostalgic cinematic lighting, "
+            "3:4 aspect ratio, space for text overlay")
 
     def _prepare_bgm(self, mood: str, output_path: Path) -> None:
         subprocess.run([

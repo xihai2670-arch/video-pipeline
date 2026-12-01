@@ -1,0 +1,19 @@
+# 固定中国老夫妻角色圣经；两个角色 ID 全片唯一且不可漂移
+main_characters:
+  couple_id: CN-COUPLE-001
+  relationship: 结婚四十余年的中国老夫妻，彼此熟悉、自然亲密；不是演员式摆拍
+  identity_lock: 全片只能出现以下两位固定中国主角；两人的身份、年龄、面部特征、发型、服装与身材比例在所有镜头中保持一致。不得互换身份、合并面孔、复制出第三个相似老人或随机更换服装。
+  husband:
+    id: CN-HUSBAND-001
+    description: 同一位约72岁的中国男性老人，偏瘦的椭圆脸，眉毛略浓，眼角与额头有自然皱纹，短而整齐的银灰色头发，穿深蓝灰色针织开衫、浅灰色衬衫和深色长裤，神情沉稳温和
+    identity_lock: 固定为这位72岁左右中国男性；保持同一张脸、椭圆脸型、浓眉、短银灰发、深蓝灰针织开衫与浅灰衬衫，不得变年轻、换脸或换装
+  wife:
+    id: CN-WIFE-001
+    description: 同一位约68岁的中国女性老人，圆润但清瘦的脸型，温和眼神，眼角有自然皱纹，银灰色短卷发，穿米白色针织开衫、浅棕色内搭和深色长裤，气质朴实亲切
+    identity_lock: 固定为这位68岁左右中国女性；保持同一张脸、脸型、银灰短卷发、米白针织开衫与浅棕色内搭，不得变年轻、换脸或换装
+  visual_style: photorealistic cinematic realism, natural skin texture, authentic
+    contemporary Chinese environment, restrained warm color grading
+  negative_prompt: different people, face identity drift, swapped identities, merged
+    faces, duplicate elderly couple, extra main characters, western-looking faces,
+    younger faces, changed hairstyle, changed clothes, deformed hands, extra fingers,
+    cartoon, illustration

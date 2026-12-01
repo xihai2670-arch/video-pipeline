@@ -66,6 +66,7 @@ class ScriptGenerator:
             raise RuntimeError("至少配置 SILICONFLOW_API_KEY 或 GEMINI_API_KEY，且安装对应 SDK")
         
         self.templates = load_yaml(CONFIG_DIR / "prompt_templates.yaml")
+        self.character_bible = load_yaml(CONFIG_DIR / "character_bible.yaml")["main_characters"]
         self.topics = self._load_topics()
         self.compliance = ComplianceChecker()
 
@@ -121,6 +122,16 @@ class ScriptGenerator:
     def generate_script(self, topic: str) -> Dict[str, Any]:
         system_prompt = self.templates["script_generation"]["system_prompt"]
         user_prompt = self.templates["script_generation"]["user_prompt"].replace("{{topic}}", topic)
+        character = self.character_bible
+        husband, wife = character["husband"], character["wife"]
+        user_prompt += ("\n\n全片固定中国老夫妻角色圣经（必须逐场景严格一致）：\n"
+            f"夫妻组合 ID：{character['couple_id']}\n关系：{character['relationship']}\n"
+            f"丈夫 ID：{husband['id']}；外观：{husband['description']}；身份锁定：{husband['identity_lock']}\n"
+            f"妻子 ID：{wife['id']}；外观：{wife['description']}；身份锁定：{wife['identity_lock']}\n"
+            f"整体身份规则：{character['identity_lock']}\n视觉风格：{character['visual_style']}\n"
+            "分镜可以根据剧情只出现丈夫、只出现妻子或两人同框，但不得创造第三位固定主角。"
+            "每个 image_prompt/video_prompt 必须写明本镜头出现的角色 ID，并保持对应人物外貌、服装和身份连续。"
+            "若两人同框，明确两人各自的位置和动作，避免面孔混合或身份互换。")
         logger.info(f"生成脚本: {topic[:30]}...")
 
         if self.use_siliconflow:
@@ -193,18 +204,29 @@ class ScriptGenerator:
             if field not in script:
                 script[field] = "" if field != "scenes" else []
         scenes = script.get("scenes", [])
-        while len(scenes) < 6:
-            scenes.append({
-                "index": len(scenes) + 1, "duration": 5,
-                "narration": "画面待补充",
-                "image_prompt": "elderly person, warm lighting, cinematic",
-                "video_prompt": "slow camera pan, gentle motion",
-                "subtitle": "待补充"
-            })
-        script["scenes"] = scenes[:6]
-        for i, scene in enumerate(script["scenes"]):
+        if not isinstance(scenes, list) or len(scenes) != 6:
+            raise ValueError(f"脚本必须包含恰好 6 个真实分镜，当前为 {len(scenes) if isinstance(scenes, list) else '非列表'}")
+        for i, scene in enumerate(scenes):
+            for field in ("narration", "image_prompt", "video_prompt", "subtitle"):
+                if not isinstance(scene.get(field), str) or not scene[field].strip():
+                    raise ValueError(f"第 {i+1} 个分镜缺少有效字段：{field}")
             scene["index"] = i + 1
             scene["duration"] = 5
+            character = self.character_bible
+            husband, wife = character["husband"], character["wife"]
+            couple_lock = (
+                f". Fixed Chinese elderly couple {character['couple_id']}. "
+                f"HUSBAND {husband['id']}: {husband['description']}. {husband['identity_lock']}. "
+                f"WIFE {wife['id']}: {wife['description']}. {wife['identity_lock']}. "
+                f"Couple identity lock: {character['identity_lock']}. "
+                f"Visual style: {character['visual_style']}. Negative: {character['negative_prompt']}"
+            )
+            scene["image_prompt"] += couple_lock
+            scene["video_prompt"] += (
+                f". Maintain fixed couple {character['couple_id']}; husband {husband['id']} "
+                f"and wife {wife['id']} must retain their own distinct faces, ages, hair and clothes. "
+                "Preserve identities during natural motion; no face morphing, identity swap or wardrobe drift."
+            )
         return script
 
     def generate_with_compliance(self, topic: str, max_retries: int = 3) -> Dict[str, Any]:

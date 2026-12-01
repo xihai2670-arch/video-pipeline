@@ -120,7 +120,11 @@ Edge TTS 尝试顺序:
 
 1. 旧版部署/调试文档曾包含疑似 Cloudflare 凭据。请在 Cloudflare 控制台撤销旧 Token，重新创建最小权限 Token，并更新 GitHub Secret `CF_API_TOKEN`。不要复用已暴露的值。
 2. 新版工作流修复了 YAML 缩进，并将 Artifact 上传路径统一为 `output/`；程序实际输出目录格式为 `output/YYYYMMDD_NNN/`，不再使用 GitHub `run_number` 拼接目录。
-3. `HF_TOKEN` 现在是可选项；未配置或 HF 服务失败时会使用 FFmpeg 图片动画兜底。
+3. `HF_TOKEN` 为必需项；未配置或模型失败时流水线会失败关闭，绝不使用 FFmpeg 静态动画冒充 AI 视频。配置 `VIDEO_MAX_ATTEMPTS`、`VIDEO_MAX_SECONDS_PER_RUN`、`VIDEO_MAX_BUDGET_USD`；必须按实际账户价格设置正数 `VIDEO_COST_PER_SECOND_USD`，并配置 `VIDEO_MAX_BUDGET_USD` 与 `VIDEO_MAX_DAILY_BUDGET_USD`；未设置有效费用单价/预算时，视频 API 调用会被阻止。每日账本通过 Actions Cache 跨运行累计。
 4. 当前视频/封面自动内容安全 API 尚未接入。生成报告会标记 `review_required`，发布前必须人工审核。
 5. 当前 BGM 仍是 30 秒静音占位文件，不是实际背景音乐。上线前应替换为有明确授权的音乐，或在发布版本中明确采用无 BGM 音轨。
 6. 30 秒旁白目标约 110-130 个汉字；每个分镜 TTS 音频超过 6 秒会被拦截，不会静默截断。请试听确认口播完整。
+
+## 固定人物设定（B 方案）
+
+全片采用固定中国老夫妻：丈夫 `CN-HUSBAND-001`（约 72 岁）与妻子 `CN-WIFE-001`（约 68 岁），角色外貌、发型和服装定义在 `config/character_bible.yaml`。分镜允许按剧情单人或双人出镜，但角色 ID 与各自外观不得变化；首帧与封面默认双人同框。

@@ -63,9 +63,11 @@ class DailyVideoPipeline:
         
         if not self.gemini_key and not os.getenv("SILICONFLOW_API_KEY"):
             missing.append("GEMINI_API_KEY (或 SILICONFLOW_API_KEY)")
+        if not self.hf_token:
+            missing.append("HF_TOKEN（真实 AI 图生视频必需；不再允许静态视频兜底）")
         if not has_siliconflow and not (self.cf_account_id and self.cf_api_token):
             missing.append("CF_ACCOUNT_ID + CF_API_TOKEN (或 SILICONFLOW_API_KEY)")
-        # HF_TOKEN 为可选；未配置时使用本地 FFmpeg 图片动画兜底。
+        # 真实 AI 图生视频为硬性要求；禁止静态图片动画兜底。
         if missing:
             raise RuntimeError(f"缺少环境变量: {', '.join(missing)}")
 
@@ -130,7 +132,8 @@ class DailyVideoPipeline:
                 "images": len(asset_paths["images"]),
                 "videos": len(asset_paths["videos"]),
                 "audios": len(asset_paths["audios"]),
-                "voice": asset_paths["voice_used"]
+                "voice": asset_paths["voice_used"],
+                "video_generation": asset_paths.get("video_generation", {})
             }
 
             # 步骤 3: 合成视频
